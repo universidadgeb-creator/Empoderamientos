@@ -30,6 +30,7 @@
     'Ayudé acomodar equipo en sucursal',
     'Ayudar a limpiar las mesas del área de colaborador',
     'Tiré papeles que se encontraban en el piso',
+    'Doné Sangre a través de la iniciativa "Salvando Vidas"',
   ];
   // Opciones que no aplican al departamento de Orden y Limpieza (es parte de su trabajo)
   const NO_APLICA_ORDEN_Y_LIMPIEZA = [

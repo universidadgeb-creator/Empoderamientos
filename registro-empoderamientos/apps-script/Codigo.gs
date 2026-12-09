@@ -64,6 +64,7 @@ const CONFIG = {
     'Ayudé acomodar equipo en sucursal',
     'Ayudar a limpiar las mesas del área de colaborador',
     'Tiré papeles que se encontraban en el piso',
+    'Doné Sangre a través de la iniciativa "Salvando Vidas"',
   ],
   // No aplican para el departamento de Orden y Limpieza (es parte de su trabajo).
   NO_APLICA_ORDEN_Y_LIMPIEZA: [
@@ -89,6 +90,7 @@ function onOpen() {
     .addItem('Refrescar lista de nombres (después de altas/bajas)', 'refrescarLista')
     .addItem('Probar conexión', 'probar')
     .addItem('Reparar fórmulas (año, sucursal, nombres)', 'repararFormulas')
+    .addItem('Agregar empoderamientos nuevos a Tipos', 'actualizarTipos')
     .addToUi();
 }
 
@@ -185,6 +187,50 @@ function repararFormulas() {
   });
   CacheService.getScriptCache().remove(CLAVE_CACHE);
   avisar_('Reparar fórmulas:\n' + log.join('\n'));
+}
+
+/**
+ * Agrega a la pestaña "Tipos" los empoderamientos de CONFIG.EMPODERAMIENTOS que todavía no tiene
+ * (en las dos tablas: por mes y por unidad de negocio). Copia formato y fórmulas del renglón de arriba.
+ * Se puede correr varias veces: si ya están, no hace nada.
+ */
+function actualizarTipos() {
+  const hoja = buscarHoja_('Tipos');
+  if (!hoja) return avisar_('No encontré la pestaña "Tipos".');
+  const COL_TEXTO = 2, ANCHO = 15;                 // B..P
+  const agregados = [];
+  CONFIG.EMPODERAMIENTOS.forEach(texto => {
+    const colB = hoja.getRange(1, COL_TEXTO, hoja.getLastRow(), 1).getValues().map(f => f[0]);
+    const filaNE = colB.findIndex(v => clave_(v).indexOf('no estandar (otro tipo)') === 0) + 1;
+    if (filaNE < 2) throw new Error('No encontré el renglón "No estándar (otro tipo)" en Tipos.');
+    const filaIni = colB.findIndex(v => clave_(v) === 'empoderamiento') + 2;   // primer tipo (debajo del encabezado)
+    const tipos = colB.slice(filaIni - 1, filaNE - 1);
+    if (tipos.some(v => clave_(v) === clave_(texto))) return;                 // ya está
+    const nTipos = tipos.length;
+    const ultima = filaNE - 1;                       // último tipo estándar
+    const textoUltimo = colB[ultima - 1];
+
+    // Tabla por mes: renglón nuevo DENTRO del rango (antes del último) para que Total, "Más registrado"
+    // y el formato condicional lo incluyan; luego se intercambian los textos para que el nuevo quede al final.
+    hoja.insertRowBefore(ultima);
+    hoja.getRange(ultima - 1, COL_TEXTO, 1, ANCHO).copyTo(hoja.getRange(ultima, COL_TEXTO, 1, ANCHO));
+    hoja.getRange(ultima, COL_TEXTO).setValue(textoUltimo);
+    hoja.getRange(ultima + 1, COL_TEXTO).setValue(texto);
+    hoja.setRowHeight(ultima, hoja.getRowHeight(ultima - 1));
+
+    // Tabla por unidad de negocio (encabezado "Empoderamiento" más abajo)
+    const colB2 = hoja.getRange(1, COL_TEXTO, hoja.getLastRow(), 1).getValues().map(f => f[0]);
+    const enc2 = colB2.findIndex((v, i) => i > filaNE && clave_(v) === 'empoderamiento') + 1;
+    if (enc2 > 0) {
+      const ultima2 = enc2 + nTipos;                 // último tipo estándar de esa tabla
+      hoja.insertRowBefore(ultima2);
+      hoja.getRange(ultima2 - 1, COL_TEXTO, 1, 5).copyTo(hoja.getRange(ultima2, COL_TEXTO, 1, 5));  // B..F
+      hoja.setRowHeight(ultima2, hoja.getRowHeight(ultima2 - 1));
+    }
+    agregados.push(texto);
+  });
+  SpreadsheetApp.flush();
+  avisar_(agregados.length ? 'Agregué a Tipos:\n' + agregados.join('\n') : 'Tipos ya tenía todos los empoderamientos.');
 }
 
 /** Renglón "Suma" (columna G) de una pestaña de sucursal, o el siguiente al último si no hay. */
