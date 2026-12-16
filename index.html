@@ -412,13 +412,27 @@ const META_FIJA_SUCURSAL_ANTERIOR = {
 const CAMBIO_META_MES_INDEX = 8; // 0=Enero ... 8=Septiembre: primer mes con la meta nueva
 const CAMBIO_META_DELTA = 1;     // la meta individual subió de 3 a 4 (+1) en esas sucursales
 
-// Meta fija de una sucursal para un mes puntual (índice 0=Enero), respetando el cambio de meta.
+// Easy Fit: la meta fija de cada sucursal baja con las bajas. Las metas de arriba ya descuentan a
+// quien salió hasta Agosto (ej. Aleira 36 -> 32 por la baja de Julio); a partir de ahí, cada baja
+// resta su meta individual desde su mes de salida (ver mesSalidaIdx).
+const GRUPOS_META_AJUSTADA_POR_BAJAS = ['Easy Fit'];
+const BAJAS_YA_DESCONTADAS_HASTA_MES = 7; // 0=Enero ... 7=Agosto
+function descuentoPorBajas(nombreSucursal, mesIdx){
+  if(!RAW) return 0;
+  return RAW.registros
+    .filter(r => r.sucursal === nombreSucursal && GRUPOS_META_AJUSTADA_POR_BAJAS.includes(r.grupo))
+    .filter(r => r.salidaMesIdx !== null && r.salidaMesIdx > BAJAS_YA_DESCONTADAS_HASTA_MES && r.salidaMesIdx <= mesIdx)
+    .reduce((a, r) => a + metaIndividualMes(r, mesIdx), 0);
+}
+
+// Meta fija de una sucursal para un mes puntual (índice 0=Enero), respetando el cambio de meta
+// y, en Easy Fit, las bajas.
 function metaFijaSucursalMes(nombreSucursal, mesIdx){
   const actual = META_FIJA_SUCURSAL[nombreSucursal];
   if(actual === undefined) return null;
   const anterior = META_FIJA_SUCURSAL_ANTERIOR[nombreSucursal];
-  if(anterior !== undefined && mesIdx < CAMBIO_META_MES_INDEX) return anterior;
-  return actual;
+  const base = (anterior !== undefined && mesIdx < CAMBIO_META_MES_INDEX) ? anterior : actual;
+  return Math.max(0, base - descuentoPorBajas(nombreSucursal, mesIdx));
 }
 // mesSel === null => Acumulado total: suma la meta que aplicó mes a mes (no meta_actual x N meses).
 function metaFijaSucursal(nombreSucursal, mesSel){
