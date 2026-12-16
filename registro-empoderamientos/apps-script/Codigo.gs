@@ -7,6 +7,9 @@
  *  Qué hace
  *   - GET  → entrega a la página la lista de nombres (sale de las pestañas de cada sucursal:
  *            columna B Nombre, D Salida, G Departamento) y la lista de empoderamientos estándar.
+ *            También entrega rol y turno para la caminata de Apariencia.
+ *            Las columnas se buscan por su encabezado (fila 2), así que se pueden insertar columnas
+ *            (p. ej. Turno en F) sin tener que cambiar este código.
  *   - POST → recibe un empoderamiento y lo agrega como una fila en la pestaña "Registros".
  *            Todo lo demás (conteos por mes, sobresalientes, Tipos, No estándar, Resumen)
  *            lo calculan las fórmulas de la hoja.
@@ -44,8 +47,13 @@ const CONFIG = {
     { hoja: 'GEB',           unidad: 'GEB',     sucursal: '',                        porDepartamento: false },
   ],
   FILA_INICIO: 4,                      // fila 1 meses, 2 encabezados, 3 etiquetas, 4 primer colaborador
-  COL: { NOMBRE: 2, SALIDA: 4, DEPTO: 7 },  // B, D, G
-  FIN_TABLA: 'Suma',                   // renglón que cierra la tabla (columna G)
+  // Las columnas de cada pestaña de sucursal se buscan por el encabezado de la fila 2.
+  // COL es solo el respaldo si no encuentra un encabezado (acomodo sin Turno: B, D, F, G e I = Ene).
+  // Con Turno insertado en F queda: B Nombre, D Salida, F Turno, G Rol, H Departamento, J Ene.
+  FILA_ENCABEZADOS: 2,
+  ENCABEZADOS: { NOMBRE: 'Nombre', SALIDA: 'Salida', TURNO: 'Turno', ROL: 'Rol', DEPTO: 'Departamento', MESES: 'Ene' },
+  COL: { NOMBRE: 2, SALIDA: 4, TURNO: 0, ROL: 6, DEPTO: 7, MESES: 9 },
+  FIN_TABLA: 'Suma',                   // renglón que cierra la tabla (en la columna Departamento)
 
   // Textos idénticos a los de la pestaña "Tipos" (si cambias uno, cámbialo también ahí).
   EMPODERAMIENTOS: [
@@ -82,7 +90,7 @@ const CONFIG = {
 };
 
 const TIPO = { ESTANDAR: 'Estándar', NO_ESTANDAR: 'No estándar' };
-const CLAVE_CACHE = 'catalogo_v1';
+const CLAVE_CACHE = 'catalogo_v4'; // v3: también trae rol y turno (los usa la caminata de Apariencia)
 
 // ─────────────────────────────── MENÚ ───────────────────────────────
 function onOpen() {
@@ -146,19 +154,20 @@ function repararFormulas() {
     const n = filaSuma_(hoja) - CONFIG.FILA_INICIO;   // renglones de personas (sin la fila Suma)
     if (n < 1) return 'sin renglones';
     const porHoja = 'Registros!$K:$K,"' + cfg.hoja + '",';
-    const cambios = reescribirBloque_(hoja, CONFIG.FILA_INICIO, 9, n, 39,  // I..AU
+    const col = columnas_(hoja);
+    const cambios = reescribirBloque_(hoja, CONFIG.FILA_INICIO, col.MESES, n, 39,  // de "Ene" (I, o J con Turno) 39 columnas
       f => tieneAnio(f) ? f : f.replace(/COUNTIFS\(/gi, 'COUNTIFS(' + anio + porHoja));
-    const rgNom = hoja.getRange(CONFIG.FILA_INICIO, CONFIG.COL.NOMBRE, n, 1);
+    const rgNom = hoja.getRange(CONFIG.FILA_INICIO, col.NOMBRE, n, 1);
     const nombres = rgNom.getValues();
     let limpios = 0;
     nombres.forEach(f => {
       if (typeof f[0] === 'string') {
-        const v = f[0].replace(/\s+/g, ' ').trim();
+        const v = nombreLimpio_(f[0]);
         if (v !== f[0]) { f[0] = v; limpios++; }
       }
     });
     if (limpios) rgNom.setValues(nombres);
-    return cambios + ' fórmulas' + (limpios ? ', ' + limpios + ' nombre(s) limpiados' : '');
+    return cambios + ' fórmulas' + (limpios ? ', ' + limpios + ' nombre(s) corregidos (mayúsculas/espacios)' : '');
   }));
 
   ['Resumen', 'Tipos'].forEach(nombre => paso(nombre, () => {
@@ -233,11 +242,11 @@ function actualizarTipos() {
   avisar_(agregados.length ? 'Agregué a Tipos:\n' + agregados.join('\n') : 'Tipos ya tenía todos los empoderamientos.');
 }
 
-/** Renglón "Suma" (columna G) de una pestaña de sucursal, o el siguiente al último si no hay. */
+/** Renglón "Suma" (columna Departamento) de una pestaña de sucursal, o el siguiente al último si no hay. */
 function filaSuma_(hoja) {
   const ultima = hoja.getLastRow();
   if (ultima < CONFIG.FILA_INICIO) return CONFIG.FILA_INICIO;
-  const g = hoja.getRange(CONFIG.FILA_INICIO, CONFIG.COL.DEPTO, ultima - CONFIG.FILA_INICIO + 1, 1).getValues();
+  const g = hoja.getRange(CONFIG.FILA_INICIO, columnas_(hoja).DEPTO, ultima - CONFIG.FILA_INICIO + 1, 1).getValues();
   const i = g.findIndex(f => clave_(f[0]) === clave_(CONFIG.FIN_TABLA));
   return i < 0 ? ultima + 1 : CONFIG.FILA_INICIO + i;
 }
@@ -264,7 +273,7 @@ function reescribirBloque_(hoja, fila, col, nf, nc, cambiar) {
 function doGet() {
   try {
     const cat = catalogo_();
-    return json_({ ok: true, unidades: cat.unidades, departamentos: cat.departamentos,
+    return json_({ ok: true, unidades: cat.unidades, departamentos: cat.departamentos, roles: cat.roles || {}, turnos: cat.turnos || {},
                    empoderamientos: CONFIG.EMPODERAMIENTOS, noAplicaOrdenYLimpieza: CONFIG.NO_APLICA_ORDEN_Y_LIMPIEZA });
   } catch (err) {
     return json_({ ok: false, error: String(err.message || err) });
@@ -338,6 +347,8 @@ function catalogo_() {
 
   const unidades = [];
   const departamentos = {}; // "unidad|sucursal|nombre" → departamento (para filtrar opciones)
+  const roles = {};         // "unidad|sucursal|nombre" → rol (columna Rol; lo usa la caminata de Apariencia)
+  const turnos = {};        // "unidad|sucursal|nombre" → turno (columna Turno; lo usa la caminata de Apariencia)
   const faltantes = [];
   CONFIG.HOJAS.forEach(cfg => {
     let personas;
@@ -347,6 +358,8 @@ function catalogo_() {
     const areas = [];
     personas.forEach(p => {
       departamentos[cfg.unidad + '|' + cfg.sucursal + '|' + p.nombre] = p.departamento;
+      if (p.rol) roles[cfg.unidad + '|' + cfg.sucursal + '|' + p.nombre] = p.rol;
+      if (p.turno) turnos[cfg.unidad + '|' + cfg.sucursal + '|' + p.nombre] = p.turno;
       const area = cfg.porDepartamento ? (p.departamento || 'Sin departamento') : '';
       let a = areas.find(x => x.nombre === area);
       if (!a) areas.push(a = { nombre: area, personas: [] });
@@ -356,7 +369,7 @@ function catalogo_() {
     areas.sort((a, b) => orden(a.nombre, b.nombre)).forEach(a => a.personas.sort(orden));
     if (areas.length) u.sucursales.push({ nombre: cfg.sucursal, areas: areas });
   });
-  const cat = { unidades: unidades.filter(u => u.sucursales.length), departamentos: departamentos, faltantes: faltantes };
+  const cat = { unidades: unidades.filter(u => u.sucursales.length), departamentos: departamentos, roles: roles, turnos: turnos, faltantes: faltantes };
   try { cache.put(CLAVE_CACHE, JSON.stringify(cat), CONFIG.MINUTOS_CACHE * 60); } catch (e) { /* >100 KB */ }
   return cat;
 }
@@ -367,18 +380,51 @@ function personasDe_(cfg) {
   if (!hoja) throw new Error('No encontré la pestaña "' + cfg.hoja + '".');
   const n = hoja.getLastRow() - CONFIG.FILA_INICIO + 1;
   if (n < 1) return [];
-  const filas = hoja.getRange(CONFIG.FILA_INICIO, 1, n, CONFIG.COL.DEPTO).getValues();
+  const col = columnas_(hoja);
+  const ancho = Math.max(col.NOMBRE, col.SALIDA, col.TURNO, col.ROL, col.DEPTO);
+  const filas = hoja.getRange(CONFIG.FILA_INICIO, 1, n, ancho).getValues();
+  const celda = (f, c) => c ? f[c - 1] : '';
   const hoy = new Date();
   const r = [];
   for (const f of filas) {
-    if (clave_(f[CONFIG.COL.DEPTO - 1]) === clave_(CONFIG.FIN_TABLA)) break;
-    const nombre = String(f[CONFIG.COL.NOMBRE - 1] || '').replace(/\s+/g, ' ').trim();
+    if (clave_(celda(f, col.DEPTO)) === clave_(CONFIG.FIN_TABLA)) break;
+    const nombre = nombreLimpio_(celda(f, col.NOMBRE));
     if (!nombre) continue;
-    const salida = f[CONFIG.COL.SALIDA - 1];
+    const salida = celda(f, col.SALIDA);
     if (salida instanceof Date ? salida <= hoy : String(salida || '').trim() !== '') continue;
-    r.push({ nombre: nombre, departamento: String(f[CONFIG.COL.DEPTO - 1] || '').trim() });
+    r.push({ nombre: nombre, departamento: String(celda(f, col.DEPTO) || '').trim(),
+             rol: String(celda(f, col.ROL) || '').replace(/\s+/g, ' ').trim(),
+             turno: turno_(celda(f, col.TURNO)) });
   }
   return r;
+}
+
+/** Nombre como se guarda y se muestra: MAYÚSCULAS (con acentos y Ñ), sin espacios dobles ni al final. */
+function nombreLimpio_(v) {
+  return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLocaleUpperCase('es-MX');
+}
+
+/**
+ * Número de columna de Nombre, Salida, Turno, Rol, Departamento y del primer mes ("Ene") de una pestaña
+ * de sucursal, buscando el encabezado en la fila 2. Si no lo encuentra usa CONFIG.COL (Turno: 0 = no hay).
+ */
+function columnas_(hoja) {
+  const enc = hoja.getRange(CONFIG.FILA_ENCABEZADOS, 1, 1, Math.min(hoja.getLastColumn(), 60)).getValues()[0].map(clave_);
+  const col = {};
+  Object.keys(CONFIG.ENCABEZADOS).forEach(k => {
+    const i = enc.indexOf(clave_(CONFIG.ENCABEZADOS[k]));
+    col[k] = i >= 0 ? i + 1 : CONFIG.COL[k];
+  });
+  return col;
+}
+
+/** Turno escrito en la columna Turno, con la ortografía del Google Form ('' si no se reconoce). */
+function turno_(v) {
+  const t = clave_(v);
+  if (t.startsWith('mat')) return 'Matutino';
+  if (t.startsWith('ves')) return 'Vespertino';
+  if (t.startsWith('mix')) return 'Mixto';
+  return '';
 }
 
 function buscarHoja_(nombre) {
