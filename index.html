@@ -196,6 +196,7 @@
 </header>
 
 <div class="container" id="app" style="display:none;">
+  <p class="hint" id="sinRegistrosHint" style="display:none;"></p>
 
   <div class="controls">
     <div class="controls-row">
@@ -207,6 +208,10 @@
           <button class="chip" data-v="Oficina Central">Oficina Central</button>
           <button class="chip" data-v="GEB">GEB</button>
         </div>
+      </div>
+      <div class="field">
+        <label>Año</label>
+        <select id="fAnio"></select>
       </div>
       <div class="field">
         <label>Mes</label>
@@ -309,8 +314,9 @@
 
 <script>
 // ======= CONFIGURACION: lee directo de Google Sheets (enlace publico "Cualquiera con el enlace - Lector") =======
-const SPREADSHEET_ID = "1UGjqpgMLrWk7QHMDy8rTkPTiAuzGUgJZ47uWSqDdho4";
-const MESES_A_LEER = 12; // Ene-Dic (mes en curso incluido)
+// Hay una base por año (ver ANIOS_CONFIG, más abajo).
+const SPREADSHEET_ID_2026 = "1UGjqpgMLrWk7QHMDy8rTkPTiAuzGUgJZ47uWSqDdho4";
+const SPREADSHEET_ID_2027 = "1HRdjX6C4hQiSs2YO0zSbcsKWEf4ZTgWW_VW1UxBBI78";
 
 // Umbrales de clasificacion (antes ajustables desde la UI, ahora fijos aqui).
 const UMBRAL_CRITICO = 1.00;       // debajo de esto (no llegó a la meta): "Mejora"
@@ -342,30 +348,61 @@ const SHEETS_CONFIG = [
   { sheet: ' GEB',            sucursal: 'GEB',                      grupo: 'GEB',             cols: LAYOUT_OFC47 }, // misma estructura: Inicio/Salida en D/E
   { sheet: 'OFC Easy Fit ',   sucursal: 'Oficina Central Easy Fit', grupo: 'Oficina Central', cols: LAYOUT_OFC47 },
 ];
-const ANIO_DASHBOARD = 2026;
+// 2027: todas las pestañas traen encabezados, así que las columnas se buscan por nombre (ver
+// columnasPorEncabezado) y se pueden insertar columnas sin tocar este código. Los nombres de
+// pestaña ya no traen espacios de más.
+const SHEETS_CONFIG_2027 = SHEETS_CONFIG.map(c => ({ sheet: c.sheet.trim(), sucursal: c.sucursal, grupo: c.grupo, cols: null }));
+
+// Un renglón por año. Para agregar 2028: otra línea con el ID de su Google Sheet.
+// metasFijas: true = usa META_FIJA_SUCURSAL (2026). false = la meta de cada sucursal es la suma de las
+// metas individuales de quienes están activos ese mes, así que se ajusta sola con altas y bajas.
+const ANIOS_CONFIG = {
+  2026: { id: SPREADSHEET_ID_2026, hojas: SHEETS_CONFIG,      metasFijas: true },
+  2027: { id: SPREADSHEET_ID_2027, hojas: SHEETS_CONFIG_2027, metasFijas: false },
+};
+// Meses a leer de un año: los 12 si ya terminó, hasta el mes en curso si es el actual, y solo Enero si
+// aún no empieza (la base 2027 trae 0 en los meses futuros y no deben contar contra la meta).
+function mesesALeer(anio){
+  const hoy = new Date();
+  if(anio < hoy.getFullYear()) return 12;
+  if(anio > hoy.getFullYear()) return 1;
+  return hoy.getMonth() + 1;
+}
 
 // Si la baja es de este día en adelante ("finales de mes"), ese mes todavía cuenta completo y
 // deja de contar hasta el mes siguiente. Antes de este día, ya no cuenta desde el mes de la baja.
 const DIA_FIN_DE_MES = 25;
 
+// Fechas: acepta dd/mm/aaaa y aaaa-mm-dd (Sheets a veces la exporta así).
 // Fecha de Salida -> índice del primer mes en que el colaborador YA NO cuenta (0=Enero).
-// null = sigue activo. Acepta dd/mm/aaaa y aaaa-mm-dd (Sheets a veces la exporta así).
-function mesSalidaIdx(raw){
+// null = sigue activo.
+function parseFecha(raw){
   const s = (raw||'').trim();
-  let dia, mes, anio, m;
-  if((m = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/))){ dia = +m[1]; mes = +m[2]; anio = +m[3]; }
-  else if((m = s.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/))){ anio = +m[1]; mes = +m[2]; dia = +m[3]; }
-  else return null;
-  let idx = mes - 1;
-  if(dia >= DIA_FIN_DE_MES) idx++;
-  if(anio < ANIO_DASHBOARD) return 0;
-  if(anio > ANIO_DASHBOARD || idx > 11) return null;
+  let m;
+  if((m = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/))) return { dia: +m[1], mes: +m[2], anio: +m[3] };
+  if((m = s.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})$/))) return { anio: +m[1], mes: +m[2], dia: +m[3] };
+  return null;
+}
+function mesSalidaIdx(raw, anioBase){
+  const f = parseFecha(raw);
+  if(!f) return null;
+  let idx = f.mes - 1;
+  if(f.dia >= DIA_FIN_DE_MES) idx++;
+  if(f.anio < anioBase) return 0;
+  if(f.anio > anioBase || idx > 11) return null;
   return idx;
+}
+// Fecha de Inicio -> índice del primer mes en que cuenta (0 = desde Enero o antes; 12 = entra otro año).
+function mesIngresoIdx(raw, anioBase){
+  const f = parseFecha(raw);
+  if(!f || f.anio < anioBase) return 0;
+  return f.anio > anioBase ? 12 : f.mes - 1;
 }
 // ¿El colaborador cuenta en este mes? (mesSel null = acumulado: cuenta si estuvo al menos un mes)
 function activoEnMes(r, mesSel){
-  if(r.salidaMesIdx === null) return true;
-  return mesSel === null ? r.salidaMesIdx > 0 : mesSel < r.salidaMesIdx;
+  const salida = r.salidaMesIdx === null ? 12 : r.salidaMesIdx;
+  if(mesSel === null) return salida > r.ingresoMesIdx && r.ingresoMesIdx < RAW.meses.length;
+  return mesSel >= r.ingresoMesIdx && mesSel < salida;
 }
 
 // Roles que cuentan como "Líder": gerentes de sucursal, líderes deportivos, líderes de turno y
@@ -418,7 +455,6 @@ const CAMBIO_META_DELTA = 1;     // la meta individual subió de 3 a 4 (+1) en e
 const GRUPOS_META_AJUSTADA_POR_BAJAS = ['Easy Fit'];
 const BAJAS_YA_DESCONTADAS_HASTA_MES = 7; // 0=Enero ... 7=Agosto
 function descuentoPorBajas(nombreSucursal, mesIdx){
-  if(!RAW) return 0;
   return RAW.registros
     .filter(r => r.sucursal === nombreSucursal && GRUPOS_META_AJUSTADA_POR_BAJAS.includes(r.grupo))
     .filter(r => r.salidaMesIdx !== null && r.salidaMesIdx > BAJAS_YA_DESCONTADAS_HASTA_MES && r.salidaMesIdx <= mesIdx)
@@ -427,7 +463,9 @@ function descuentoPorBajas(nombreSucursal, mesIdx){
 
 // Meta fija de una sucursal para un mes puntual (índice 0=Enero), respetando el cambio de meta
 // y, en Easy Fit, las bajas.
+// null = no hay meta fija (años con metasFijas: false): se usa la suma de metas individuales.
 function metaFijaSucursalMes(nombreSucursal, mesIdx){
+  if(!ANIOS_CONFIG[RAW.anio].metasFijas) return null;
   const actual = META_FIJA_SUCURSAL[nombreSucursal];
   if(actual === undefined) return null;
   const anterior = META_FIJA_SUCURSAL_ANTERIOR[nombreSucursal];
@@ -436,10 +474,10 @@ function metaFijaSucursalMes(nombreSucursal, mesIdx){
 }
 // mesSel === null => Acumulado total: suma la meta que aplicó mes a mes (no meta_actual x N meses).
 function metaFijaSucursal(nombreSucursal, mesSel){
-  if(META_FIJA_SUCURSAL[nombreSucursal] === undefined) return null;
+  if(metaFijaSucursalMes(nombreSucursal, 0) === null) return null;
   if(mesSel === null){
     let total = 0;
-    for(let i=0;i<MESES_A_LEER;i++) total += metaFijaSucursalMes(nombreSucursal, i);
+    for(let i=0;i<RAW.meses.length;i++) total += metaFijaSucursalMes(nombreSucursal, i);
     return total;
   }
   return metaFijaSucursalMes(nombreSucursal, mesSel);
@@ -447,7 +485,7 @@ function metaFijaSucursal(nombreSucursal, mesSel){
 // Meta individual de un colaborador para un mes puntual: si su sucursal tuvo el cambio de meta y el
 // mes es anterior al cambio, se resta el delta (ej. meta actual 4 -> meta histórica 3).
 function metaIndividualMes(registro, mesIdx){
-  if(META_FIJA_SUCURSAL_ANTERIOR[registro.sucursal] !== undefined && mesIdx < CAMBIO_META_MES_INDEX){
+  if(ANIOS_CONFIG[RAW.anio].metasFijas && META_FIJA_SUCURSAL_ANTERIOR[registro.sucursal] !== undefined && mesIdx < CAMBIO_META_MES_INDEX){
     return Math.max(0, registro.meta - CAMBIO_META_DELTA);
   }
   return registro.meta;
@@ -479,8 +517,8 @@ const LOGO_CIRCULO_SUCURSAL = {
   'Valle Real': 'Logo Valle Real.png',
 };
 
-function csvUrl(sheetName){
-  return `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`;
+function csvUrl(spreadsheetId, sheetName){
+  return `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(sheetName)}`;
 }
 function parseCSV(text){
   const rows = [];
@@ -514,12 +552,12 @@ function esRenglonSuma(r){
 // Renglon "Suma" (y "Avance") que cada hoja trae al final de su tabla: es la fuente oficial de
 // negocio para los totales mensuales de esa sucursal (meta acumulada + real por mes), sin importar
 // en que columna haya quedado por los distintos layouts. Formato: "Suma", meta, mes1..mesN.
-function parseSumaRow(rows){
+function parseSumaRow(rows, nMeses){
   for(const r of rows){
     const idx = esRenglonSuma(r);
     if(idx !== -1){
       const vals = [];
-      for(let k=1;k<=1+MESES_A_LEER;k++){
+      for(let k=1;k<=1+nMeses;k++){
         const v = r[idx+k];
         vals.push(v===undefined || v==='' ? 0 : Number(v)||0);
       }
@@ -529,9 +567,21 @@ function parseSumaRow(rows){
   return null;
 }
 
-function parseSheetRows(rows, cfg){
+// Columnas buscadas por encabezado (2027). Meta va justo después de Departamento y luego los 12 meses
+// (Google exporta vacíos los encabezados de esas columnas numéricas, por eso se ubican por posición).
+function columnasPorEncabezado(encabezados){
+  const enc = encabezados.map(h => quitarAcentos(h).trim().toLowerCase());
+  const col = nombre => { const i = enc.indexOf(nombre); return i === -1 ? null : i; };
+  const depto = col('departamento');
+  if(depto === null) return null;
+  return { ingreso: col('inicio'), salida: col('salida'), rol: col('rol'), depto, meta: depto+1, mes: depto+2 };
+}
+
+function parseSheetRows(rows, cfg, anio, nMeses){
   const headerIdx = rows.findIndex(r => (r[1]||'').trim() === 'Nombre');
   if(headerIdx === -1) return { registros: [], resumen: null };
+  const c = cfg.cols || columnasPorEncabezado(rows[headerIdx]);
+  if(!c) throw new Error('No encontré la columna Departamento');
 
   // Normalmente los datos empiezan justo debajo del encabezado, pero en alguna hoja (ej. VR) hay
   // un renglon de sub-encabezado extra (ej. "Nuevo Ingreso") antes de la primera fila real: se salta.
@@ -553,51 +603,63 @@ function parseSheetRows(rows, cfg){
     // Un renglon sin nombre en medio de la tabla (ej. quedó un Departamento/Meta sin borrar del
     // todo) no debe cortar la lectura de los colaboradores que siguen: se salta y se sigue leyendo.
     if(!nombre) continue;
-    const c = cfg.cols;
     const celda = idx => idx === null ? '' : (r[idx]||'').trim();
-    const rol = c.rol === null ? 'N/A' : celda(c.rol);
     const depto = celda(c.depto);
+    // 2027: el renglón bajo el encabezado solo trae el nombre de la sucursal, no es un colaborador.
+    if(!cfg.cols && !depto && celda(c.meta) === '') continue;
+    const rol = c.rol === null ? 'N/A' : (celda(c.rol) || (cfg.cols ? '' : 'N/A'));
     const meta = Number(r[c.meta])||0;
     const fechaIngresoRaw = celda(c.ingreso);
     const fechaSalidaRaw = celda(c.salida);
-    const salidaMesIdx = mesSalidaIdx(fechaSalidaRaw);
+    const salidaMesIdx = mesSalidaIdx(fechaSalidaRaw, anio);
+    // En 2026 los meses previos al ingreso están vacíos en la hoja; en 2027 las fórmulas ponen 0, así
+    // que se descartan con la fecha de Inicio para que no cuenten contra la meta.
+    const ingresoIdx = cfg.cols ? 0 : mesIngresoIdx(fechaIngresoRaw, anio);
     const meses = [];
-    for(let m=0;m<MESES_A_LEER;m++){
+    for(let m=0;m<nMeses;m++){
       const v = r[c.mes+m];
       // Desde el mes de salida el colaborador ya no cuenta: esos meses quedan sin dato.
       if(salidaMesIdx !== null && m >= salidaMesIdx){ meses.push(null); continue; }
+      if(m < ingresoIdx){ meses.push(null); continue; }
       meses.push(v===undefined || v==='' ? null : Number(v));
     }
     const fechaNorm = quitarAcentos(fechaIngresoRaw).toLowerCase();
-    const esNuevoIngreso = fechaIngresoRaw !== '' && fechaNorm !== 'no';
+    const fechaIngreso = parseFecha(fechaIngresoRaw);
+    // En 2027 solo es nuevo ingreso quien entró ese año (la columna Inicio puede traer fechas viejas).
+    const esNuevoIngreso = fechaIngresoRaw !== '' && fechaNorm !== 'no' &&
+      (!!cfg.cols || !fechaIngreso || fechaIngreso.anio === anio);
     registros.push({
       sucursal: cfg.sucursal, grupo: cfg.grupo, nombre, rol, departamento: renombrarDepto(depto), meta, meses,
       esNuevoIngreso, fechaIngreso: esNuevoIngreso ? fechaIngresoRaw : null,
-      salidaMesIdx, fechaSalida: salidaMesIdx !== null ? fechaSalidaRaw : null,
+      ingresoMesIdx: ingresoIdx, salidaMesIdx, fechaSalida: salidaMesIdx !== null ? fechaSalidaRaw : null,
     });
   }
-  return { registros, resumen: parseSumaRow(rows) };
+  return { registros, resumen: parseSumaRow(rows, nMeses) };
 }
-async function cargarDesdeSheets(){
-  const resultados = await Promise.all(SHEETS_CONFIG.map(cfg =>
-    fetch(csvUrl(cfg.sheet))
+async function cargarDesdeSheets(anio){
+  const { id, hojas } = ANIOS_CONFIG[anio];
+  const nMeses = mesesALeer(anio);
+  const resultados = await Promise.all(hojas.map(cfg =>
+    fetch(csvUrl(id, cfg.sheet))
       .then(r => { if(!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
-      .then(text => ({ cfg, ...parseSheetRows(parseCSV(text), cfg) }))
-      .catch(err => { console.warn('No se pudo leer la hoja', cfg.sheet, err); return { cfg, registros: [], resumen: null }; })
+      .then(text => ({ cfg, ...parseSheetRows(parseCSV(text), cfg, anio, nMeses) }))
+      .catch(err => { console.warn('No se pudo leer la hoja', anio, cfg.sheet, err); return { cfg, registros: [], resumen: null }; })
   ));
   const MESES_NOMBRE = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
   const resumenPorSucursal = {};
   resultados.forEach(({cfg, resumen}) => { if(resumen) resumenPorSucursal[cfg.sucursal] = resumen; });
   return {
+    anio,
     generadoEn: new Date().toISOString(),
-    meses: MESES_NOMBRE.slice(0, MESES_A_LEER),
+    meses: MESES_NOMBRE.slice(0, nMeses),
     registros: resultados.map(r => r.registros).flat(),
     resumenPorSucursal,
   };
 }
 // ==================================================================================================
 
-let RAW = null;
+let DATOS = {};  // un RAW por año
+let RAW = null;  // datos del año seleccionado
 let estadoFiltro = '';
 let rolFiltro = ''; // '' | 'lider' | 'equipo'
 let nuevoFiltro = ''; // '' | 'nuevo'
@@ -644,8 +706,15 @@ function shadeForIndex(baseColor, i, n){
 
 async function cargar(){
   try{
-    RAW = await cargarDesdeSheets();
-    if(RAW.registros.length === 0) throw new Error('No se leyó ningún colaborador. Revisa que el Sheet esté compartido como "Cualquiera con el enlace - Lector".');
+    const anios = Object.keys(ANIOS_CONFIG).map(Number);
+    const cargados = await Promise.all(anios.map(cargarDesdeSheets));
+    // Un año que no se pudo leer no aparece en el filtro, pero no impide ver los demás.
+    cargados.filter(d => d.registros.length > 0).forEach(d => { DATOS[d.anio] = d; });
+    const disponibles = Object.keys(DATOS).map(Number);
+    if(disponibles.length === 0) throw new Error('No se leyó ningún colaborador. Revisa que el Sheet esté compartido como "Cualquiera con el enlace - Lector".');
+    // Abre en el año más reciente que ya tenga empoderamientos: pasa solo a 2027 con el primer registro.
+    const conRegistros = disponibles.filter(a => tieneRegistros(DATOS[a]));
+    RAW = DATOS[Math.max(...(conRegistros.length ? conRegistros : disponibles))];
     document.getElementById('loading').style.display = 'none';
     document.getElementById('app').style.display = 'block';
     poblarFiltros();
@@ -658,14 +727,42 @@ async function cargar(){
   }
 }
 
-function poblarFiltros(){
+function tieneRegistros(datos){
+  return datos.registros.some(r => r.meses.some(v => v > 0));
+}
+
+// Opciones que dependen del año elegido: meses y nombres.
+function poblarOpcionesDelAnio(){
   const fm = document.getElementById('fMes');
+  fm.innerHTML = '<option value="">Acumulado total</option>';
   RAW.meses.forEach((m,i) => fm.insertAdjacentHTML('beforeend', `<option value="${i}">${m}</option>`));
   fm.value = RAW.meses.length - 1; // mes en curso por default
 
   const colabList = document.getElementById('colabList');
+  colabList.innerHTML = '';
   const nombresUnicos = [...new Set(RAW.registros.map(r=>r.nombre))].sort();
   nombresUnicos.forEach(n => colabList.insertAdjacentHTML('beforeend', `<option value="${n}"></option>`));
+
+  document.getElementById('sinRegistrosHint').style.display = tieneRegistros(RAW) ? 'none' : 'block';
+  document.getElementById('sinRegistrosHint').textContent = `Todavía no hay empoderamientos registrados en ${RAW.anio}.`;
+}
+
+function cambiarAnio(anio){
+  RAW = DATOS[anio];
+  poblarOpcionesDelAnio();
+  // Se conservan grupo, sucursal y área elegidos, si existen en ese año.
+  sucSel = sucSel.filter(s => RAW.registros.some(r => r.sucursal === s));
+  actualizarPanelSucursales();
+  actualizarAreas();
+  render();
+}
+
+function poblarFiltros(){
+  const fa = document.getElementById('fAnio');
+  fa.innerHTML = Object.keys(DATOS).map(a => `<option value="${a}">${a}</option>`).join('');
+  fa.value = RAW.anio;
+  fa.addEventListener('change', () => cambiarAnio(Number(fa.value)));
+  poblarOpcionesDelAnio();
 
   ['fMes','fNombre'].forEach(id=>{
     document.getElementById(id).addEventListener('input', render);
@@ -752,6 +849,7 @@ function actualizarPanelSucursales(){
   cs.innerHTML = '';
   sucursales.forEach(s => cs.insertAdjacentHTML('beforeend', `<button class="chip" data-v="${s}" style="border-color:${color};color:${color};">${s}</button>`));
   document.querySelectorAll('#chipsSucursal .chip').forEach(chip=>{
+    if(sucSel.includes(chip.dataset.v)){ chip.classList.add('active'); chip.style.background=color; chip.style.color='#fff'; }
     chip.addEventListener('click', ()=>{
       const v = chip.dataset.v;
       if(sucSel.includes(v)){ sucSel = sucSel.filter(s=>s!==v); chip.classList.remove('active'); chip.style.background='#fff'; chip.style.color=color; }
